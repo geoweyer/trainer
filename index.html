@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trainer Control</title>
+<style>
+  :root{--bg:#0f1115;--panel:#181b22;--line:#2a2f3a;--text:#e8eaef;--mute:#8b92a1;--accent:#4da3ff;--good:#3ecf8e;--bad:#ff6b6b}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:15px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+  header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+  header h1{font-size:17px;margin:0 12px 0 0}
+  .pill{font-size:12px;padding:3px 9px;border-radius:99px;background:#262a33;color:var(--mute)}
+  .pill.on{background:#123d2b;color:var(--good)}
+  button{background:#262b36;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+  button:hover{border-color:#4a5263}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#06121f;font-weight:600}
+  button.danger{background:#3a1d22;border-color:#6b2c35;color:#ffb3b3}
+  button:disabled{opacity:.4;cursor:default}
+  main{max-width:1100px;margin:0 auto;padding:14px}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+  .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+  .tabs button.sel{background:var(--accent);color:#06121f;border-color:var(--accent);font-weight:600}
+  .fields{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:12px 0}
+  label{display:flex;flex-direction:column;font-size:12px;color:var(--mute);gap:4px}
+  input{background:#0f1115;color:var(--text);border:1px solid var(--line);border-radius:6px;padding:7px 8px;font:inherit;width:100%}
+  .metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:12px}
+  .m{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+  .m .k{font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.05em}
+  .m .v{font-size:40px;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.1}
+  .m .v small{font-size:15px;color:var(--mute);font-weight:400}
+  .m.big .v{font-size:56px}
+  #segLabel{font-size:20px;font-weight:600}
+  canvas{width:100%;height:240px;display:block;background:#0c0e12;border-radius:8px}
+  .mute{color:var(--mute)}
+  #log{font:12px ui-monospace,monospace;color:var(--mute);max-height:90px;overflow:auto;white-space:pre-wrap}
+  .hidden{display:none!important}
+  table{border-collapse:collapse}
+  td{padding:3px 14px 3px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>Trainer Control</h1>
+  <span id="trainerPill" class="pill">Trainer: not connected</span>
+  <span id="hrPill" class="pill">HR: not connected</span>
+  <span style="flex:1"></span>
+  <button id="btnTrainer" class="primary">Connect trainer</button>
+  <button id="btnAll" title="Use if the trainer doesn't appear in the list">Show all devices</button>
+  <button id="btnHR">Connect HR strap</button>
+  <button id="btnDemo" title="Fake trainer for trying the app">Demo mode</button>
+</header>
+
+<main>
+  <div id="noBT" class="panel hidden" style="border-color:#6b2c35">
+    This browser has no Web Bluetooth. Use Chrome or Edge on Windows, macOS, Android or ChromeOS (on iPhone/iPad use the “Bluefy” browser). Demo mode still works.
+  </div>
+
+  <!-- SETUP -->
+  <section id="setup">
+    <div class="panel">
+      <div class="row">
+        <label style="width:120px">FTP (watts)<input id="ftp" type="number" min="50" max="600"></label>
+        <div class="row tabs" id="tabs">
+          <button data-t="intervals">Intervals</button>
+          <button data-t="ramp">Long ramp</button>
+          <button data-t="steady">Long steady</button>
+          <button data-t="free">Free ride</button>
+        </div>
+      </div>
+      <div id="fields" class="fields"></div>
+      <div id="summary" class="mute"></div>
+    </div>
+    <div class="panel"><canvas id="preview"></canvas></div>
+    <div class="row"><button id="btnStart" class="primary" style="font-size:18px;padding:12px 28px">Start workout</button>
+      <span class="mute" id="startHint"></span></div>
+  </section>
+
+  <!-- RIDE -->
+  <section id="ride" class="hidden">
+    <div class="metrics">
+      <div class="m big"><div class="k">Power (3s)</div><div class="v" id="vPower">–</div></div>
+      <div class="m big"><div class="k" id="kTarget">Target</div><div class="v" id="vTarget">–</div></div>
+      <div class="m"><div class="k">Cadence</div><div class="v" id="vCad">–<small> rpm</small></div></div>
+      <div class="m"><div class="k">Heart rate</div><div class="v" id="vHR">–<small> bpm</small></div></div>
+      <div class="m"><div class="k">Interval left</div><div class="v" id="vSegLeft">–</div></div>
+      <div class="m"><div class="k">Elapsed</div><div class="v" id="vElapsed">0:00</div></div>
+    </div>
+    <div class="panel">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <span id="segLabel"></span><span class="mute" id="nextLabel"></span>
+      </div>
+      <canvas id="chart"></canvas>
+    </div>
+    <div class="row">
+      <button id="btnPause">Pause</button>
+      <button id="btnSkip">Skip interval</button>
+      <span id="ergCtl" class="row">
+        <button id="btnDown">− 5%</button><span id="bias" style="min-width:60px;text-align:center">100%</span><button id="btnUp">+ 5%</button>
+      </span>
+      <span id="gradeCtl" class="row hidden">
+        <button id="gDown">− 1% grade</button><span id="grade" style="min-width:60px;text-align:center">0.0%</span><button id="gUp">+ 1% grade</button>
+      </span>
+      <span style="flex:1"></span>
+      <button id="btnEnd" class="danger">End workout</button>
+    </div>
+  </section>
+
+  <!-- DONE -->
+  <section id="done" class="hidden">
+    <div class="panel">
+      <h2 style="margin-top:0">Ride summary</h2>
+      <table id="sumTable"></table>
+      <div class="row" style="margin-top:14px">
+        <button id="btnTCX" class="primary">Download .TCX (Strava / Garmin / intervals.icu)</button>
+        <button id="btnAgain">Back to workouts</button>
+      </div>
+    </div>
+    <div class="panel"><canvas id="doneChart"></canvas></div>
+  </section>
+
+  <div class="panel"><div class="row" style="justify-content:space-between;margin-bottom:6px"><b>Log</b><button id="btnCopyLog">Copy log</button></div><div id="log"></div></div>
+</main>
+
+<script>
+"use strict";
+// ---------- settings ----------
+const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
+const $ = id => document.getElementById(id);
+const DEFAULTS = {
+  ftp: 200, type: 'intervals',
+  intervals: {wu:10, reps:5, work:4, workPct:105, rest:3, restPct:55, cd:8},
+  ramp:      {wu:10, start:55, end:95, len:45, cd:5},
+  steady:    {wu:10, pct:70, len:50, cd:5},
+  free:      {}
+};
+let cfg;
+try { cfg = Object.assign(structuredClone(DEFAULTS), JSON.parse(localStorage.getItem('trainerCfg') || '{}')); }
+catch { cfg = structuredClone(DEFAULTS); }
+const saveCfg = () => localStorage.setItem('trainerCfg', JSON.stringify(cfg));
+
+const FIELDS = {
+  intervals: [['wu','Warm-up (min)'],['reps','Repeats'],['work','Work (min)'],['workPct','Work (% FTP)'],
+              ['rest','Recovery (min)'],['restPct','Recovery (% FTP)'],['cd','Cool-down (min)']],
+  ramp:      [['wu','Warm-up (min)'],['start','Ramp start (% FTP)'],['end','Ramp end (% FTP)'],['len','Ramp length (min)'],['cd','Cool-down (min)']],
+  steady:    [['wu','Warm-up (min)'],['pct','Steady (% FTP)'],['len','Steady length (min)'],['cd','Cool-down (min)']],
+  free:      []
+};
+const NAMES = {intervals:'Intervals', ramp:'Long ramp', steady:'Long steady', free:'Free ride'};
+
+function log(msg){ const el=$('log'); el.textContent += new Date().toLocaleTimeString()+'  '+msg+'\n'; el.scrollTop=el.scrollHeight; }
+
+// ---------- workouts ----------
+function buildSegments(type, p){
+  const s = [];
+  const seg = (min, from, to, label) => { if (min > 0) s.push({dur:min*60, from:from/100, to:(to ?? from)/100, label}); };
+  if (type === 'intervals'){
+    seg(p.wu, 45, 70, 'Warm-up');
+    for (let r = 0; r < p.reps; r++){
+      seg(p.work, p.workPct, null, `Interval ${r+1}/${p.reps}`);
+      if (r < p.reps-1) seg(p.rest, p.restPct, null, 'Recovery');
+    }
+    seg(p.cd, 55, 40, 'Cool-down');
+  } else if (type === 'ramp'){
+    seg(p.wu, 45, p.start, 'Warm-up');
+    seg(p.len, p.start, p.end, 'Ramp');
+    seg(p.cd, 55, 40, 'Cool-down');
+  } else if (type === 'steady'){
+    seg(p.wu, 45, p.pct, 'Warm-up');
+    seg(p.len, p.pct, null, 'Steady');
+    seg(p.cd, 55, 40, 'Cool-down');
+  }
+  return s;
+}
+function segAt(segs, t){
+  let acc = 0;
+  for (let i = 0; i < segs.length; i++){
+    if (t < acc + segs[i].dur) return {i, seg:segs[i], start:acc, into:t-acc};
+    acc += segs[i].dur;
+  }
+  return null;
+}
+const pctAt = (seg, into) => seg.from + (seg.to - seg.from) * (into / seg.dur);
+const totalDur = segs => segs.reduce((a,s)=>a+s.dur, 0);
+const fmt = s => { s = Math.max(0, Math.round(s)); const h=Math.floor(s/3600), m=Math.floor(s%3600/60), x=s%60;
+  return (h? h+':'+String(m).padStart(2,'0') : m) + ':' + String(x).padStart(2,'0'); };
+
+// ---------- live data ----------
+const live = {power:null, cadence:null, speed:null, hr:null, hrFromStrap:false};
+const powerHist = []; // [ms, watts]
+function pushPower(w){ live.power = w; const now = Date.now(); powerHist.push([now,w]); while (powerHist.length && now-powerHist[0][0] > 3000) powerHist.shift(); }
+function power3s(){ const now=Date.now(); const r=powerHist.filter(p=>now-p[0]<=3000); return r.length? r.reduce((a,p)=>a+p[1],0)/r.length : null; }
+
+// ---------- FTMS (Bluetooth Fitness Machine Service) ----------
+const FTMS = 0x1826, INDOOR_BIKE_DATA = 0x2ad2, CONTROL_POINT = 0x2ad9;
+const trainer = {device:null, cp:null, queue:Promise.resolve(), pending:null, demo:false};
+
+const OPTIONAL = [FTMS, 0x1818, 0x1816, 0x180a, 0x180f];
+const SVC_NAMES = {'1826':'FTMS (trainer control)','1818':'Cycling Power','1816':'Speed/Cadence','180a':'Device Info','180f':'Battery','180d':'Heart Rate'};
+const shortUuid = u => /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/i.test(u) ? u.slice(4,8) : u;
+function explain(err){
+  const m = err.name+': '+err.message;
+  if (/cancel/i.test(err.message)) return m+'\n   → Picker closed with no device chosen. If the list was EMPTY, try “Show all devices”.';
+  if (err.name === 'SecurityError') return m+'\n   → Browser blocked Bluetooth for this page. Serve it from http://localhost (see instructions) instead of opening the file directly.';
+  if (/adapter|not available|globally disabled/i.test(err.message)) return m+'\n   → Bluetooth is off, or the browser lacks Bluetooth permission (macOS: System Settings › Privacy & Security › Bluetooth › allow Chrome).';
+  if (err.name === 'NetworkError') return m+'\n   → Trainer refused the connection. Usually another app/phone/head unit is connected to it. Close Elite/Zwift apps, turn Bluetooth off on your phone, power-cycle the trainer.';
+  if (err.name === 'NotFoundError' && /service/i.test(err.message)) return m+'\n   → Trainer does not offer FTMS. Update the Suito firmware with the Elite “My E-Training” app.';
+  return m;
+}
+async function connectTrainer(showAll){
+  try{
+    log(showAll ? 'Opening picker (all devices)…' : 'Opening picker (FTMS / Suito / Elite devices)…');
+    const device = await navigator.bluetooth.requestDevice(showAll
+      ? {acceptAllDevices:true, optionalServices:OPTIONAL}
+      : {filters:[{services:[FTMS]},{namePrefix:'SUITO'},{namePrefix:'Suito'},{namePrefix:'ELITE'},{namePrefix:'Elite'}], optionalServices:OPTIONAL});
+    log('Chosen: '+(device.name||'(no name)')+'. Connecting…');
+    device.addEventListener('gattserverdisconnected', () => { trainer.cp=null; setPill('trainerPill',false,'Trainer: disconnected'); log('Trainer disconnected'); });
+    let server;
+    for (let attempt = 1; ; attempt++){ // first GATT connect often fails on a sleepy trainer
+      try { server = await device.gatt.connect(); break; }
+      catch(e){ if (attempt >= 3) throw e; log(`Connect attempt ${attempt} failed (${e.message}), retrying…`); await new Promise(r=>setTimeout(r,1500)); }
+    }
+    log('Connected. Reading services…');
+    try {
+      const svcs = await server.getPrimaryServices();
+      log('Services: '+svcs.map(s => { const u = shortUuid(s.uuid); return SVC_NAMES[u] || u; }).join(', '));
+    } catch(e){ log('Could not list services: '+e.message); }
+    const svc = await server.getPrimaryService(FTMS);
+    const ibd = await svc.getCharacteristic(INDOOR_BIKE_DATA);
+    ibd.addEventListener('characteristicvaluechanged', e => parseBikeData(e.target.value));
+    await ibd.startNotifications();
+    const cp = await svc.getCharacteristic(CONTROL_POINT);
+    cp.addEventListener('characteristicvaluechanged', e => onControlResponse(e.target.value));
+    await cp.startNotifications();
+    trainer.device = device; trainer.cp = cp; trainer.demo = false;
+    const ok = await cpWrite([0x00]); // Request Control
+    log(ok ? 'Control granted' : 'Control NOT granted. Close Zwift/Elite app/other apps using the trainer.');
+    setPill('trainerPill', true, 'Trainer: '+(device.name||'connected'));
+  }catch(err){ log('Trainer connect failed: '+explain(err)); }
+}
+
+function cpWrite(bytes){
+  if (trainer.demo) return Promise.resolve(true);
+  const run = () => new Promise(resolve => {
+    if (!trainer.cp) return resolve(false);
+    const timer = setTimeout(() => { trainer.pending=null; resolve(false); }, 3000);
+    trainer.pending = {op:bytes[0], done: ok => { clearTimeout(timer); trainer.pending=null; resolve(ok); }};
+    const data = new Uint8Array(bytes);
+    const p = trainer.cp.writeValueWithResponse ? trainer.cp.writeValueWithResponse(data) : trainer.cp.writeValue(data);
+    p.catch(err => { log('Write failed: '+err.message); trainer.pending && trainer.pending.done(false); });
+  });
+  trainer.queue = trainer.queue.then(run, run);
+  return trainer.queue;
+}
+function onControlResponse(dv){
+  if (dv.getUint8(0) !== 0x80) return;
+  const op = dv.getUint8(1), res = dv.getUint8(2);
+  if (res !== 1) log(`Trainer rejected command 0x${op.toString(16)} (result ${res})`);
+  if (trainer.pending && trainer.pending.op === op) trainer.pending.done(res === 1);
+}
+function parseBikeData(dv){
+  const f = dv.getUint16(0, true); let i = 2;
+  if (!(f & 0x0001)) { live.speed = dv.getUint16(i, true)/100; i += 2; }      // km/h
+  if (f & 0x0002) i += 2;                                                     // avg speed
+  if (f & 0x0004) { live.cadence = dv.getUint16(i, true)/2; i += 2; }         // rpm
+  if (f & 0x0008) i += 2;                                                     // avg cadence
+  if (f & 0x0010) i += 3;                                                     // distance
+  if (f & 0x0020) i += 2;                                                     // resistance
+  if (f & 0x0040) { pushPower(dv.getInt16(i, true)); i += 2; }                // watts
+  if (f & 0x0080) i += 2;                                                     // avg power
+  if (f & 0x0100) i += 5;                                                     // energy
+  if (f & 0x0200) { if (!live.hrFromStrap) live.hr = dv.getUint8(i) || null; i += 1; }
+}
+
+// ---------- Heart-rate strap ----------
+async function connectHR(){
+  try{
+    const device = await navigator.bluetooth.requestDevice({filters:[{services:['heart_rate']}]});
+    device.addEventListener('gattserverdisconnected', () => { live.hrFromStrap=false; setPill('hrPill',false,'HR: disconnected'); });
+    const server = await device.gatt.connect();
+    const ch = await (await server.getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
+    ch.addEventListener('characteristicvaluechanged', e => { const dv=e.target.value; live.hr = (dv.getUint8(0)&1) ? dv.getUint16(1,true) : dv.getUint8(1); });
+    await ch.startNotifications();
+    live.hrFromStrap = true;
+    setPill('hrPill', true, 'HR: '+(device.name||'connected'));
+  }catch(err){ log('HR connect failed: '+err.message); }
+}
+
+// ---------- Demo trainer ----------
+function startDemo(){
+  trainer.demo = true;
+  setPill('trainerPill', true, 'Trainer: DEMO');
+  log('Demo mode: fake power/cadence/HR');
+  let p = 100, hr = 95;
+  setInterval(() => {
+    const tgt = session && !session.paused ? (session.type==='free' ? 150 + session.grade*25 : currentTarget()) : 0;
+    p += (tgt - p) * 0.35; pushPower(Math.max(0, Math.round(p + (Math.random()-0.5)*14)));
+    live.cadence = tgt ? 86 + Math.round(Math.random()*6) : 0;
+    live.speed = tgt ? 20 + p/12 : 0;
+    hr += ((90 + p*0.35) - hr) * 0.03; if (!live.hrFromStrap) live.hr = Math.round(hr);
+  }, 1000 / Math.min(SPEED, 20));
+}
+
+function setPill(id, on, text){ const el=$(id); el.textContent=text; el.classList.toggle('on', on); }
+
+// ---------- session engine ----------
+let session = null, lastSession = null;
+function currentTarget(){
+  if (!session || session.type==='free') return null;
+  const a = segAt(session.segs, session.elapsed); if (!a) return null;
+  return cfg.ftp * pctAt(a.seg, a.into) * session.bias;
+}
+
+async function startSession(){
+  const type = cfg.type;
+  const segs = buildSegments(type, cfg[type]);
+  session = {type, segs, total: type==='free' ? Infinity : totalDur(segs), elapsed:0, nextSample:0,
+             paused:false, done:false, bias:1, grade:0, samples:[], startDate:new Date(), dist:0};
+  lastSent = null;
+  if (trainer.cp){ await cpWrite([0x00]); await cpWrite([0x07]); } // request control + start
+  navigator.wakeLock?.request('screen').then(l => session && (session.wakeLock = l)).catch(()=>{});
+  show('ride');
+  $('ergCtl').classList.toggle('hidden', type==='free');
+  $('gradeCtl').classList.toggle('hidden', type!=='free');
+  $('kTarget').textContent = type==='free' ? 'Grade' : 'Target';
+  log('Started '+NAMES[type]);
+}
+async function togglePause(){
+  if (!session) return;
+  session.paused = !session.paused;
+  $('btnPause').textContent = session.paused ? 'Resume' : 'Pause';
+  lastSent = null;
+  if (trainer.cp) await cpWrite(session.paused ? [0x08, 0x02] : [0x07]); // pause / resume
+}
+function skipSegment(){
+  if (!session || session.type==='free') return;
+  const a = segAt(session.segs, session.elapsed); if (!a) return;
+  // fill the skipped time with no samples: just jump the workout clock
+  const jump = a.start + a.seg.dur - session.elapsed;
+  session.elapsed += jump; session.nextSample += jump; session.skipped = (session.skipped||0) + jump;
+}
+async function endSession(){
+  if (!session) return;
+  session.done = true;
+  session.wakeLock?.release?.();
+  if (trainer.cp) await cpWrite([0x08, 0x01]); // stop
+  lastSession = session; session = null;
+  showSummary(lastSession);
+  show('done');
+}
+
+// control writes, de-duplicated
+let lastSent = null, sending = false;
+async function sendControl(){
+  if (!session || session.paused || sending || !trainer.cp) return;
+  let cmd, key;
+  if (session.type === 'free'){
+    const g = Math.round(session.grade * 100); // 0.01 %
+    key = 'g'+g; cmd = [0x11, 0, 0, g & 255, (g >> 8) & 255, 40, 51]; // wind 0, grade, Crr .004, Cw .51
+  } else {
+    const t = currentTarget(); if (t == null) return;
+    const w = Math.round(t);
+    key = 'w'+w; cmd = [0x05, w & 255, (w >> 8) & 255]; // Set Target Power (ERG)
+  }
+  if (key === lastSent) return;
+  sending = true;
+  const ok = await cpWrite(cmd);
+  sending = false;
+  if (ok) lastSent = key;
+}
+
+let lastTick = performance.now();
+function tick(){
+  const now = performance.now(), dt = (now - lastTick)/1000 * SPEED; lastTick = now;
+  if (session && !session.paused){
+    session.elapsed += dt;
+    session.dist += (live.speed || 0) / 3.6 * dt;
+    while (session.nextSample <= session.elapsed){
+      session.samples.push({t:session.nextSample, p:live.power ?? 0, c:live.cadence, hr:live.hr, d:session.dist, v:(live.speed||0)/3.6});
+      session.nextSample += 1;
+    }
+    if (session.elapsed >= session.total){ endSession(); return; }
+    sendControl();
+  }
+  render();
+}
+
+// ---------- rendering ----------
+function show(id){ for (const s of ['setup','ride','done']) $(s).classList.toggle('hidden', s!==id); }
+const zoneColor = pct => pct < .56 ? '#5b6b85' : pct < .76 ? '#3c8dde' : pct < .91 ? '#3ecf8e' : pct < 1.06 ? '#f2c94c' : pct < 1.21 ? '#f2994a' : '#eb5757';
+
+function drawChart(canvas, segs, total, samples, elapsed, bias){
+  const dpr = devicePixelRatio || 1, W = canvas.clientWidth, H = canvas.clientHeight;
+  if (canvas.width !== W*dpr || canvas.height !== H*dpr){ canvas.width = W*dpr; canvas.height = H*dpr; }
+  const g = canvas.getContext('2d'); g.setTransform(dpr,0,0,dpr,0,0); g.clearRect(0,0,W,H);
+  const padL = 36, padB = 18, w = W-padL-6, h = H-padB-6;
+  let maxW = cfg.ftp * 1.3;
+  for (const s of segs) maxW = Math.max(maxW, cfg.ftp*Math.max(s.from,s.to)*bias*1.1);
+  for (const s of samples) maxW = Math.max(maxW, s.p*1.05);
+  const X = t => padL + t/total*w, Y = v => 6 + h - v/maxW*h;
+  // grid
+  g.font = '11px system-ui'; g.fillStyle = '#6b7280'; g.strokeStyle = '#1f232b'; g.lineWidth = 1;
+  for (let v = 0; v <= maxW; v += 100){ g.beginPath(); g.moveTo(padL,Y(v)); g.lineTo(W-6,Y(v)); g.stroke(); g.fillText(v, 4, Y(v)+4); }
+  const step = total > 5400 ? 900 : total > 1800 ? 600 : 300;
+  for (let t = 0; t <= total; t += step) g.fillText(Math.round(t/60)+'m', X(t)-8, H-4);
+  // target profile
+  let acc = 0;
+  for (const s of segs){
+    const n = Math.max(1, Math.ceil(s.dur/30));
+    for (let k = 0; k < n; k++){
+      const t0 = acc + s.dur*k/n, t1 = acc + s.dur*(k+1)/n;
+      const p0 = s.from+(s.to-s.from)*k/n, p1 = s.from+(s.to-s.from)*(k+1)/n;
+      g.fillStyle = zoneColor((p0+p1)/2) + '88';
+      g.beginPath(); g.moveTo(X(t0),Y(0)); g.lineTo(X(t0),Y(cfg.ftp*p0*bias)); g.lineTo(X(t1),Y(cfg.ftp*p1*bias)); g.lineTo(X(t1),Y(0)); g.fill();
+    }
+    acc += s.dur;
+  }
+  // FTP line
+  g.setLineDash([4,4]); g.strokeStyle = '#8b92a1'; g.beginPath(); g.moveTo(padL,Y(cfg.ftp)); g.lineTo(W-6,Y(cfg.ftp)); g.stroke(); g.setLineDash([]);
+  g.fillStyle = '#8b92a1'; g.fillText('FTP', W-30, Y(cfg.ftp)-3);
+  // actual power
+  if (samples.length){
+    g.strokeStyle = '#ffffff'; g.lineWidth = 1.5; g.beginPath();
+    const every = Math.max(1, Math.floor(samples.length / w));
+    for (let i = 0; i < samples.length; i += every){
+      let sum = 0, n = 0; for (let j = i; j < Math.min(i+every, samples.length); j++){ sum += samples[j].p; n++; }
+      const s = samples[i]; i === 0 ? g.moveTo(X(s.t), Y(sum/n)) : g.lineTo(X(s.t), Y(sum/n));
+    }
+    g.stroke();
+  }
+  if (elapsed != null){ g.strokeStyle = '#4da3ff'; g.lineWidth = 2; g.beginPath(); g.moveTo(X(elapsed),6); g.lineTo(X(elapsed),6+h); g.stroke(); }
+}
+
+function render(){
+  if (session){
+    const p3 = power3s();
+    $('vPower').innerHTML = p3 == null ? '–' : Math.round(p3)+'<small> W</small>';
+    $('vCad').innerHTML = (live.cadence == null ? '–' : Math.round(live.cadence)) + '<small> rpm</small>';
+    $('vHR').innerHTML = (live.hr == null ? '–' : live.hr) + '<small> bpm</small>';
+    $('vElapsed').textContent = fmt(session.elapsed);
+    if (session.type === 'free'){
+      $('vTarget').innerHTML = session.grade.toFixed(1)+'<small> %</small>';
+      $('vSegLeft').textContent = '–'; $('segLabel').textContent = 'Free ride'; $('nextLabel').textContent = '';
+      $('grade').textContent = session.grade.toFixed(1)+'%';
+    } else {
+      const a = segAt(session.segs, session.elapsed), t = currentTarget();
+      $('vTarget').innerHTML = t == null ? '–' : Math.round(t)+'<small> W</small>';
+      if (a){
+        $('vSegLeft').textContent = fmt(a.seg.dur - a.into);
+        const pct = pctAt(a.seg, a.into);
+        $('segLabel').textContent = `${a.seg.label} · ${Math.round(pct*100*session.bias)}% FTP` + (session.paused ? ' · PAUSED' : '');
+        const nx = session.segs[a.i+1];
+        $('nextLabel').textContent = nx ? `Next: ${nx.label} ${Math.round(nx.from*100*session.bias)}%` + (nx.to!==nx.from ? `→${Math.round(nx.to*100*session.bias)}%` : '') + ` for ${fmt(nx.dur)}` : 'Last interval';
+      }
+      $('bias').textContent = Math.round(session.bias*100)+'%';
+    }
+    const total = isFinite(session.total) ? session.total : Math.max(1800, session.elapsed*1.15);
+    drawChart($('chart'), session.segs, total, session.samples, session.elapsed, session.bias);
+  }
+}
+
+function renderSetup(){
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('sel', b.dataset.t === cfg.type));
+  $('ftp').value = cfg.ftp;
+  const f = $('fields'); f.innerHTML = '';
+  for (const [k, lbl] of FIELDS[cfg.type]){
+    const l = document.createElement('label'); l.textContent = lbl;
+    const inp = document.createElement('input'); inp.type = 'number'; inp.min = 0; inp.value = cfg[cfg.type][k];
+    inp.addEventListener('input', () => { const v = Number(inp.value); if (isFinite(v) && v >= 0){ cfg[cfg.type][k] = v; saveCfg(); updatePreview(); } });
+    l.appendChild(inp); f.appendChild(l);
+  }
+  updatePreview();
+}
+function updatePreview(){
+  const segs = buildSegments(cfg.type, cfg[cfg.type]);
+  if (cfg.type === 'free'){
+    $('summary').textContent = 'No set workout. The trainer simulates a road gradient you change with the ± buttons; change gears as you would outside.';
+    drawChart($('preview'), [], 3600, [], null, 1); return;
+  }
+  const total = totalDur(segs);
+  let work = 0, np4 = 0; // rough IF/TSS of the plan
+  for (const s of segs){ const n = Math.ceil(s.dur); for (let k = 0; k < n; k++){ const p = s.from+(s.to-s.from)*k/n; work += p*cfg.ftp; np4 += p**4; } }
+  const IF = (np4/total) ** 0.25;
+  $('summary').textContent = `${fmt(total)} · avg ${Math.round(work/total)} W · ${Math.round(work/1000)} kJ · IF ≈ ${IF.toFixed(2)} · TSS ≈ ${Math.round(total/3600*IF*IF*100)}`;
+  drawChart($('preview'), segs, total || 60, [], null, 1);
+}
+
+// ---------- summary + TCX ----------
+function stats(s){
+  const ps = s.samples.map(x => x.p), n = ps.length || 1;
+  const avg = ps.reduce((a,b)=>a+b,0)/n;
+  let np = avg;
+  if (ps.length >= 30){
+    let roll = 0, acc4 = 0, cnt = 0;
+    for (let i = 0; i < ps.length; i++){ roll += ps[i]; if (i >= 30) roll -= ps[i-30]; if (i >= 29){ acc4 += (roll/30)**4; cnt++; } }
+    np = (acc4/cnt) ** 0.25;
+  }
+  const hrs = s.samples.map(x=>x.hr).filter(Boolean), cads = s.samples.map(x=>x.c).filter(Boolean);
+  const IF = np / cfg.ftp, dur = s.samples.length;
+  return {dur, avg, np, kj: ps.reduce((a,b)=>a+b,0)/1000, IF, tss: dur/3600*IF*IF*100,
+          hr: hrs.length ? hrs.reduce((a,b)=>a+b,0)/hrs.length : null, maxHr: hrs.length ? Math.max(...hrs) : null,
+          cad: cads.length ? cads.reduce((a,b)=>a+b,0)/cads.length : null, dist: s.dist};
+}
+function showSummary(s){
+  const st = stats(s);
+  const rows = [['Workout', NAMES[s.type]], ['Duration', fmt(st.dur)], ['Average power', Math.round(st.avg)+' W'],
+    ['Normalized power', Math.round(st.np)+' W'], ['Work', Math.round(st.kj)+' kJ'], ['IF / TSS', st.IF.toFixed(2)+' / '+Math.round(st.tss)],
+    ['Avg cadence', st.cad ? Math.round(st.cad)+' rpm' : '–'], ['Avg / max HR', st.hr ? Math.round(st.hr)+' / '+st.maxHr+' bpm' : '–'],
+    ['Virtual distance', (st.dist/1000).toFixed(1)+' km']];
+  $('sumTable').innerHTML = rows.map(r => `<tr><td class="mute">${r[0]}</td><td><b>${r[1]}</b></td></tr>`).join('');
+  const total = isFinite(s.total) ? s.total : Math.max(60, s.elapsed);
+  requestAnimationFrame(() => drawChart($('doneChart'), s.segs, total, s.samples, null, s.bias));
+}
+function buildTCX(s){
+  const st = stats(s), t0 = s.startDate.getTime(), iso = ms => new Date(ms).toISOString();
+  const pts = s.samples.map((x, i) =>
+    `<Trackpoint><Time>${iso(t0 + i*1000)}</Time><DistanceMeters>${x.d.toFixed(1)}</DistanceMeters>` +
+    (x.hr ? `<HeartRateBpm><Value>${x.hr}</Value></HeartRateBpm>` : '') +
+    (x.c != null ? `<Cadence>${Math.round(x.c)}</Cadence>` : '') +
+    `<Extensions><ns3:TPX><ns3:Speed>${x.v.toFixed(2)}</ns3:Speed><ns3:Watts>${Math.round(x.p)}</ns3:Watts></ns3:TPX></Extensions></Trackpoint>`).join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2" xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
+<Activities><Activity Sport="Biking"><Id>${iso(t0)}</Id>
+<Lap StartTime="${iso(t0)}"><TotalTimeSeconds>${st.dur}</TotalTimeSeconds><DistanceMeters>${st.dist.toFixed(1)}</DistanceMeters><Calories>${Math.round(st.kj)}</Calories><Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>
+<Track>
+${pts}
+</Track></Lap>
+<Notes>${NAMES[s.type]} (indoor trainer)</Notes>
+</Activity></Activities></TrainingCenterDatabase>`;
+}
+function downloadTCX(){
+  if (!lastSession) return;
+  const blob = new Blob([buildTCX(lastSession)], {type:'application/vnd.garmin.tcx+xml'});
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  const d = lastSession.startDate;
+  a.download = `ride-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}-${cfg.type}.tcx`;
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ---------- wiring ----------
+if (!navigator.bluetooth){ $('noBT').classList.remove('hidden'); $('btnTrainer').disabled = true; $('btnAll').disabled = true; $('btnHR').disabled = true; }
+$('btnTrainer').onclick = () => connectTrainer(false);
+$('btnAll').onclick = () => connectTrainer(true);
+$('btnHR').onclick = connectHR;
+$('btnCopyLog').onclick = () => navigator.clipboard.writeText($('log').textContent).then(() => log('Log copied to clipboard'), () => log('Copy failed; select the text manually'));
+log(`Browser: ${navigator.userAgent}`);
+log(`Page: ${location.protocol}//… · secure context: ${window.isSecureContext} · Web Bluetooth API: ${!!navigator.bluetooth}`);
+navigator.bluetooth?.getAvailability?.().then(a => log('Bluetooth adapter available: '+a)).catch(()=>{});
+$('btnDemo').onclick = () => { if (!trainer.demo) startDemo(); };
+$('ftp').oninput = () => { const v = Number($('ftp').value); if (v > 0){ cfg.ftp = v; saveCfg(); updatePreview(); } };
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { cfg.type = b.dataset.t; saveCfg(); renderSetup(); });
+$('btnStart').onclick = () => {
+  if (!trainer.cp && !trainer.demo && !confirm('No trainer connected. Start anyway (nothing will be controlled)?')) return;
+  startSession();
+};
+$('btnPause').onclick = togglePause;
+$('btnSkip').onclick = skipSegment;
+$('btnUp').onclick = () => { if (session) session.bias = Math.round((session.bias + .05)*100)/100; };
+$('btnDown').onclick = () => { if (session) session.bias = Math.max(.3, Math.round((session.bias - .05)*100)/100); };
+$('gUp').onclick = () => { if (session) session.grade = Math.min(20, session.grade + 1); };
+$('gDown').onclick = () => { if (session) session.grade = Math.max(-10, session.grade - 1); };
+$('btnEnd').onclick = () => { if (confirm('End workout?')) endSession(); };
+$('btnTCX').onclick = downloadTCX;
+$('btnAgain').onclick = () => { show('setup'); renderSetup(); };
+document.addEventListener('keydown', e => { if (e.code === 'Space' && session && e.target.tagName !== 'INPUT'){ e.preventDefault(); togglePause(); } });
+window.addEventListener('resize', () => { if (!session) updatePreview(); });
+window.addEventListener('beforeunload', e => { if (session) { e.preventDefault(); e.returnValue = ''; } });
+document.addEventListener('visibilitychange', () => { if (session && document.visibilityState === 'visible') navigator.wakeLock?.request('screen').then(l => session.wakeLock = l).catch(()=>{}); });
+
+renderSetup();
+setInterval(tick, 250);
+log('Ready. Pedal the trainer to wake it, then Connect trainer.');
+</script>
+</body>
+</html>
