@@ -123,7 +123,12 @@
 </main>
 
 <script>
+window.addEventListener('error', e => { const el = document.getElementById('log'); if (el) el.textContent += 'ERROR: ' + e.message + ' (line ' + e.lineno + ')\n'; });
+window.addEventListener('unhandledrejection', e => { const el = document.getElementById('log'); if (el) el.textContent += 'ERROR: ' + (e.reason && e.reason.message || e.reason) + '\n'; });
+</script>
+<script>
 "use strict";
+const APP_VERSION = '1.2';
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
 const $ = id => document.getElementById(id);
@@ -135,8 +140,9 @@ const DEFAULTS = {
   free:      {}
 };
 let cfg;
-try { cfg = Object.assign(structuredClone(DEFAULTS), JSON.parse(localStorage.getItem('trainerCfg') || '{}')); }
-catch { cfg = structuredClone(DEFAULTS); }
+const clone = o => JSON.parse(JSON.stringify(o));
+try { cfg = Object.assign(clone(DEFAULTS), JSON.parse(localStorage.getItem('trainerCfg') || '{}')); }
+catch (e) { cfg = clone(DEFAULTS); }
 const saveCfg = () => localStorage.setItem('trainerCfg', JSON.stringify(cfg));
 
 const FIELDS = {
@@ -318,7 +324,7 @@ async function startSession(){
              paused:false, done:false, bias:1, grade:0, samples:[], startDate:new Date(), dist:0};
   lastSent = null;
   if (trainer.cp){ await cpWrite([0x00]); await cpWrite([0x07]); } // request control + start
-  navigator.wakeLock?.request('screen').then(l => session && (session.wakeLock = l)).catch(()=>{});
+  (navigator.wakeLock ? navigator.wakeLock.request('screen') : Promise.reject()).then(l => session && (session.wakeLock = l)).catch(()=>{});
   show('ride');
   $('ergCtl').classList.toggle('hidden', type==='free');
   $('gradeCtl').classList.toggle('hidden', type!=='free');
@@ -538,14 +544,16 @@ function downloadTCX(){
 }
 
 // ---------- wiring ----------
-if (!navigator.bluetooth){ $('noBT').classList.remove('hidden'); $('btnTrainer').disabled = true; $('btnAll').disabled = true; $('btnHR').disabled = true; }
-$('btnTrainer').onclick = () => connectTrainer(false);
-$('btnAll').onclick = () => connectTrainer(true);
-$('btnHR').onclick = connectHR;
+function needBT(){ if (navigator.bluetooth) return true; $('noBT').classList.remove('hidden'); log('No Web Bluetooth in this browser (navigator.bluetooth missing).'); return false; }
+setTimeout(() => { if (!navigator.bluetooth) $('noBT').classList.remove('hidden'); }, 1500);
+$('btnTrainer').onclick = () => { if (needBT()) connectTrainer(false); };
+$('btnAll').onclick = () => { if (needBT()) connectTrainer(true); };
+$('btnHR').onclick = () => { if (needBT()) connectHR(); };
 $('btnCopyLog').onclick = () => navigator.clipboard.writeText($('log').textContent).then(() => log('Log copied to clipboard'), () => log('Copy failed; select the text manually'));
+log(`App version ${APP_VERSION}`);
 log(`Browser: ${navigator.userAgent}`);
 log(`Page: ${location.protocol}//… · secure context: ${window.isSecureContext} · Web Bluetooth API: ${!!navigator.bluetooth}`);
-navigator.bluetooth?.getAvailability?.().then(a => log('Bluetooth adapter available: '+a)).catch(()=>{});
+try { const pa = navigator.bluetooth && navigator.bluetooth.getAvailability && navigator.bluetooth.getAvailability(); if (pa && pa.then) pa.then(a => log('Bluetooth adapter available: '+a), () => {}); } catch (e) { log('getAvailability failed: '+e.message); }
 $('btnDemo').onclick = () => { if (!trainer.demo) startDemo(); };
 $('ftp').oninput = () => { const v = Number($('ftp').value); if (v > 0){ cfg.ftp = v; saveCfg(); updatePreview(); } };
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { cfg.type = b.dataset.t; saveCfg(); renderSetup(); });
@@ -565,7 +573,7 @@ $('btnAgain').onclick = () => { show('setup'); renderSetup(); };
 document.addEventListener('keydown', e => { if (e.code === 'Space' && session && e.target.tagName !== 'INPUT'){ e.preventDefault(); togglePause(); } });
 window.addEventListener('resize', () => { if (!session) updatePreview(); });
 window.addEventListener('beforeunload', e => { if (session) { e.preventDefault(); e.returnValue = ''; } });
-document.addEventListener('visibilitychange', () => { if (session && document.visibilityState === 'visible') navigator.wakeLock?.request('screen').then(l => session.wakeLock = l).catch(()=>{}); });
+document.addEventListener('visibilitychange', () => { if (session && document.visibilityState === 'visible') (navigator.wakeLock ? navigator.wakeLock.request('screen') : Promise.reject()).then(l => session.wakeLock = l).catch(()=>{}); });
 
 renderSetup();
 setInterval(tick, 250);
