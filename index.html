@@ -128,7 +128,7 @@ window.addEventListener('unhandledrejection', e => { const el = document.getElem
 </script>
 <script>
 "use strict";
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
 const $ = id => document.getElementById(id);
@@ -198,14 +198,24 @@ function pushPower(w){ live.power = w; const now = Date.now(); powerHist.push([n
 function power3s(){ const now=Date.now(); const r=powerHist.filter(p=>now-p[0]<=3000); return r.length? r.reduce((a,p)=>a+p[1],0)/r.length : null; }
 
 // ---------- FTMS (Bluetooth Fitness Machine Service) ----------
-const FTMS = 0x1826, INDOOR_BIKE_DATA = 0x2ad2, CONTROL_POINT = 0x2ad9;
+// Full 128-bit UUID strings: some browsers (Bluefy) reject short numeric IDs.
+const U = n => '0000' + n.toString(16).padStart(4,'0') + '-0000-1000-8000-00805f9b34fb';
+const FTMS = U(0x1826), INDOOR_BIKE_DATA = U(0x2ad2), CONTROL_POINT = U(0x2ad9);
+const HR_SVC = U(0x180d), HR_MEAS = U(0x2a37);
 const trainer = {device:null, cp:null, queue:Promise.resolve(), pending:null, demo:false};
 
-const OPTIONAL = [FTMS, 0x1818, 0x1816, 0x180a, 0x180f];
+const OPTIONAL = [FTMS, U(0x1818), U(0x1816), U(0x180a), U(0x180f)];
 const SVC_NAMES = {'1826':'FTMS (trainer control)','1818':'Cycling Power','1816':'Speed/Cadence','180a':'Device Info','180f':'Battery','180d':'Heart Rate'};
 const shortUuid = u => /^0000([0-9a-f]{4})-0000-1000-8000-00805f9b34fb$/i.test(u) ? u.slice(4,8) : u;
+function describeErr(err){
+  if (err == null) return String(err);
+  if (typeof err !== 'object') return typeof err + ' ' + String(err);
+  let raw = ''; try { raw = JSON.stringify(err); } catch (e) {}
+  return (err.name || err.constructor && err.constructor.name || 'Error') + ': ' + (err.message || String(err)) + (raw && raw !== '{}' ? ' ' + raw : '');
+}
 function explain(err){
-  const m = err.name+': '+err.message;
+  if (!err || typeof err !== 'object') err = {name:'', message:String(err)};
+  const m = describeErr(err);
   if (/cancel/i.test(err.message)) return m+'\n   → Picker closed with no device chosen. If the list was EMPTY, try “Show all devices”.';
   if (err.name === 'SecurityError') return m+'\n   → Browser blocked Bluetooth for this page. Serve it from http://localhost (see instructions) instead of opening the file directly.';
   if (/adapter|not available|globally disabled/i.test(err.message)) return m+'\n   → Bluetooth is off, or the browser lacks Bluetooth permission (macOS: System Settings › Privacy & Security › Bluetooth › allow Chrome).';
@@ -216,9 +226,24 @@ function explain(err){
 async function connectTrainer(showAll){
   try{
     log(showAll ? 'Opening picker (all devices)…' : 'Opening picker (FTMS / Suito / Elite devices)…');
-    const device = await navigator.bluetooth.requestDevice(showAll
-      ? {acceptAllDevices:true, optionalServices:OPTIONAL}
-      : {filters:[{services:[FTMS]},{namePrefix:'SUITO'},{namePrefix:'Suito'},{namePrefix:'ELITE'},{namePrefix:'Elite'}], optionalServices:OPTIONAL});
+    const tries = showAll
+      ? [['all devices', {acceptAllDevices:true, optionalServices:OPTIONAL}]]
+      : [['FTMS or Suito/Elite name', {filters:[{services:[FTMS]},{namePrefix:'SUITO'},{namePrefix:'Suito'},{namePrefix:'ELITE'},{namePrefix:'Elite'}], optionalServices:OPTIONAL}],
+         ['FTMS only', {filters:[{services:[FTMS]}], optionalServices:OPTIONAL}],
+         ['FTMS only, minimal', {filters:[{services:[FTMS]}]}],
+         ['name SUITO', {filters:[{namePrefix:'SUITO'}], optionalServices:OPTIONAL}],
+         ['all devices', {acceptAllDevices:true, optionalServices:OPTIONAL}]];
+    let device = null;
+    for (const [label, opts] of tries){
+      const t0 = Date.now();
+      try { device = await navigator.bluetooth.requestDevice(opts); break; }
+      catch (e) {
+        log(`Picker (${label}) failed after ${Date.now()-t0} ms: ${describeErr(e)}`);
+        if (e && /cancel/i.test(e.message || '')) throw e;   // you closed the picker: stop
+        if (Date.now() - t0 > 3000) throw e;               // picker was shown, so not an options problem
+      }
+    }
+    if (!device) throw new Error('Every picker variant was rejected');
     log('Chosen: '+(device.name||'(no name)')+'. Connecting…');
     device.addEventListener('gattserverdisconnected', () => { trainer.cp=null; setPill('trainerPill',false,'Trainer: disconnected'); log('Trainer disconnected'); });
     let server;
@@ -281,10 +306,10 @@ function parseBikeData(dv){
 // ---------- Heart-rate strap ----------
 async function connectHR(){
   try{
-    const device = await navigator.bluetooth.requestDevice({filters:[{services:['heart_rate']}]});
+    const device = await navigator.bluetooth.requestDevice({filters:[{services:[HR_SVC]}]});
     device.addEventListener('gattserverdisconnected', () => { live.hrFromStrap=false; setPill('hrPill',false,'HR: disconnected'); });
     const server = await device.gatt.connect();
-    const ch = await (await server.getPrimaryService('heart_rate')).getCharacteristic('heart_rate_measurement');
+    const ch = await (await server.getPrimaryService(HR_SVC)).getCharacteristic(HR_MEAS);
     ch.addEventListener('characteristicvaluechanged', e => { const dv=e.target.value; live.hr = (dv.getUint8(0)&1) ? dv.getUint16(1,true) : dv.getUint8(1); });
     await ch.startNotifications();
     live.hrFromStrap = true;
