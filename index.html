@@ -95,6 +95,13 @@
   <!-- SETUP -->
   <section id="setup">
     <div class="panel">
+      <div class="row" style="margin-bottom:12px">
+        <b>How long do you want to ride?</b>
+        <div class="row tabs" id="durs">
+          <button data-d="20">20 min</button><button data-d="30">30 min</button><button data-d="45">45 min</button>
+          <button data-d="60">60 min</button><button data-d="75">75 min</button><button data-d="90">90 min</button>
+        </div>
+      </div>
       <div class="row">
         <label style="width:120px">FTP (watts)<input id="ftp" type="number" min="50" max="600"></label>
         <div class="row tabs" id="tabs">
@@ -106,6 +113,10 @@
       </div>
       <div id="fields" class="fields"></div>
       <div id="summary" class="mute"></div>
+      <div class="row" style="margin-top:10px">
+        <label style="flex-direction:row;align-items:center;gap:6px;font-size:14px;color:var(--text)"><input type="checkbox" id="beeps" style="width:auto"> Countdown beeps before each interval change</label>
+        <button id="btnTestBeep">Test sound</button>
+      </div>
     </div>
     <div class="panel"><canvas id="preview"></canvas></div>
     <div class="row"><button id="btnStart" class="primary" style="font-size:18px;padding:12px 28px">Start workout</button>
@@ -164,13 +175,13 @@ window.addEventListener('unhandledrejection', e => { const el = document.getElem
 </script>
 <script>
 "use strict";
-const APP_VERSION = '1.5';
+const APP_VERSION = '1.6';
 const MAX_WATTS = 600; // safety cap on any ERG target
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
 const $ = id => document.getElementById(id);
 const DEFAULTS = {
-  ftp: 200, type: 'intervals',
+  ftp: 200, type: 'intervals', duration: 60, beeps: true,
   intervals: {wu:10, reps:5, work:4, workPct:105, rest:3, restPct:55, cd:8},
   ramp:      {wu:10, start:55, end:95, len:45, cd:5},
   steady:    {wu:10, pct:70, len:50, cd:5},
@@ -182,11 +193,11 @@ try { cfg = Object.assign(clone(DEFAULTS), JSON.parse(localStorage.getItem('trai
 catch (e) { cfg = clone(DEFAULTS); }
 const saveCfg = () => localStorage.setItem('trainerCfg', JSON.stringify(cfg));
 
+// Lengths come from the chosen ride duration; only intensities and interval lengths are editable.
 const FIELDS = {
-  intervals: [['wu','Warm-up (min)'],['reps','Repeats'],['work','Work (min)'],['workPct','Work (% FTP)'],
-              ['rest','Recovery (min)'],['restPct','Recovery (% FTP)'],['cd','Cool-down (min)']],
-  ramp:      [['wu','Warm-up (min)'],['start','Ramp start (% FTP)'],['end','Ramp end (% FTP)'],['len','Ramp length (min)'],['cd','Cool-down (min)']],
-  steady:    [['wu','Warm-up (min)'],['pct','Steady (% FTP)'],['len','Steady length (min)'],['cd','Cool-down (min)']],
+  intervals: [['work','Work (min)'],['workPct','Work (% FTP)'],['rest','Recovery (min)'],['restPct','Recovery (% FTP)']],
+  ramp:      [['start','Ramp start (% FTP)'],['end','Ramp end (% FTP)']],
+  steady:    [['pct','Steady (% FTP)']],
   free:      []
 };
 const NAMES = {intervals:'Intervals', ramp:'Long ramp', steady:'Long steady', free:'Free ride'};
@@ -194,7 +205,23 @@ const NAMES = {intervals:'Intervals', ramp:'Long ramp', steady:'Long steady', fr
 function log(msg){ const el=$('log'); el.textContent += new Date().toLocaleTimeString()+'  '+msg+'\n'; el.scrollTop=el.scrollHeight; }
 
 // ---------- workouts ----------
-function buildSegments(type, p){
+// Fit a workout into D minutes: warm-up/cool-down scale with D, the main set fills the rest.
+function plan(type, p, D){
+  const wu = D <= 20 ? 5 : D <= 30 ? 6 : D <= 45 ? 8 : 10;
+  const cd = D <= 30 ? 4 : D <= 60 ? 5 : 8;
+  const main = D - wu - cd;
+  if (type === 'intervals'){
+    const work = Math.max(0.5, Math.min(p.work, main)), rest = Math.max(0, p.rest);
+    const reps = Math.max(1, Math.floor((main + rest) / (work + rest)));
+    const spare = main - (reps*work + (reps-1)*rest); // leftover minutes go to warm-up and cool-down
+    return {wu: wu + spare/2, cd: cd + spare/2, reps, work, rest, workPct:p.workPct, restPct:p.restPct};
+  }
+  if (type === 'ramp')   return {wu, cd, len: main, start:p.start, end:p.end};
+  if (type === 'steady') return {wu, cd, len: main, pct:p.pct};
+  return {};
+}
+function buildSegments(type, p0){
+  const p = plan(type, p0, cfg.duration);
   const s = [];
   const seg = (min, from, to, label) => { if (min > 0) s.push({dur:min*60, from:from/100, to:(to ?? from)/100, label}); };
   if (type === 'intervals'){
@@ -382,7 +409,10 @@ function currentTarget(){
 async function startSession(){
   const type = cfg.type;
   const segs = buildSegments(type, cfg[type]);
-  session = {type, segs, total: type==='free' ? Infinity : totalDur(segs), elapsed:0, nextSample:0,
+  const total = type==='free' ? cfg.duration*60 : totalDur(segs);
+  const bounds = []; let acc = 0; for (const sg of segs){ acc += sg.dur; bounds.push(acc); }
+  if (type === 'free') bounds.push(total);
+  session = {type, segs, total, bounds, elapsed:0, nextSample:0,
              paused:false, done:false, bias:1, grade:0, samples:[], startDate:new Date(), dist:0};
   lastSent = null;
   if (trainer.cp){ await cpWrite([0x00]); await cpWrite([0x07]); } // request control + start
@@ -441,7 +471,9 @@ let lastTick = performance.now();
 function tick(){
   const now = performance.now(), dt = (now - lastTick)/1000 * SPEED; lastTick = now;
   if (session && !session.paused){
+    const prev = session.elapsed;
     session.elapsed += dt;
+    countdown(prev, session.elapsed);
     session.dist += (live.speed || 0) / 3.6 * dt;
     while (session.nextSample <= session.elapsed){
       session.samples.push({t:session.nextSample, p:live.power ?? 0, c:live.cadence, hr:live.hr, d:session.dist, v:(live.speed||0)/3.6});
@@ -452,6 +484,39 @@ function tick(){
   }
   render();
 }
+
+// ---------- countdown beeps ----------
+let actx = null;
+function unlockAudio(){ // must run inside a tap on iOS
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} // play even with the silent switch on (iOS 17+, if the browser allows)
+  try {
+    if (!actx){ const C = window.AudioContext || window.webkitAudioContext; if (!C) return; actx = new C(); }
+    if (actx.state === 'suspended') actx.resume();
+    const b = actx.createBuffer(1, 1, 22050), src = actx.createBufferSource(); src.buffer = b; src.connect(actx.destination); src.start(0); // iOS unlock
+  } catch (e) { log('Sound unavailable: '+e.message); }
+}
+function beep(level){ // level 0..4; 4 = final, loudest, longer, higher
+  if (!actx || !cfg.beeps) return;
+  if (actx.state === 'suspended') actx.resume();
+  const t = actx.currentTime, fin = level >= 4;
+  const vol = [0.12, 0.18, 0.26, 0.36, 1.0][level], dur = fin ? 0.6 : 0.12;
+  const o = actx.createOscillator(), g = actx.createGain();
+  o.type = 'square'; o.frequency.value = fin ? 1320 : 880;
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+  g.gain.setValueAtTime(vol, t + dur*0.6);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + dur + 0.02);
+}
+// Five beeps: 4,3,2,1 s before a change, and the loud final one at the change.
+function countdown(prev, now){
+  if (now - prev > 3) return; // a jump (skip), not real time passing
+  for (const b of session.bounds){
+    if (b - now > 5 || prev - b > 1) continue;
+    for (let k = 4; k >= 0; k--){ const at = b - k; if (prev < at && now >= at) beep(4 - k); }
+  }
+}
+function testBeeps(){ unlockAudio(); const was = cfg.beeps; cfg.beeps = true; for (let i = 0; i < 5; i++) setTimeout(() => { beep(i); if (i === 4) cfg.beeps = was; }, i*1000); }
 
 // ---------- rendering ----------
 function show(id){ for (const s of ['setup','ride','done']) $(s).classList.toggle('hidden', s!==id); document.body.classList.toggle('riding', id==='ride'); window.scrollTo(0,0); }
@@ -529,6 +594,8 @@ function render(){
 
 function renderSetup(){
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('sel', b.dataset.t === cfg.type));
+  document.querySelectorAll('#durs button').forEach(b => b.classList.toggle('sel', Number(b.dataset.d) === cfg.duration));
+  $('beeps').checked = !!cfg.beeps;
   $('ftp').value = cfg.ftp;
   const f = $('fields'); f.innerHTML = '';
   for (const [k, lbl] of FIELDS[cfg.type]){
@@ -542,14 +609,17 @@ function renderSetup(){
 function updatePreview(){
   const segs = buildSegments(cfg.type, cfg[cfg.type]);
   if (cfg.type === 'free'){
-    $('summary').textContent = 'No set workout. The trainer simulates a road gradient you change with the ± buttons; change gears as you would outside.';
-    drawChart($('preview'), [], 3600, [], null, 1); return;
+    $('summary').textContent = `${cfg.duration} min, no set workout. The trainer simulates a road gradient you change with the ± buttons; change gears as you would outside.`;
+    drawChart($('preview'), [], cfg.duration*60, [], null, 1); return;
   }
   const total = totalDur(segs);
   let work = 0, np4 = 0; // rough IF/TSS of the plan
   for (const s of segs){ const n = Math.ceil(s.dur); for (let k = 0; k < n; k++){ const p = s.from+(s.to-s.from)*k/n; work += p*cfg.ftp; np4 += p**4; } }
   const IF = (np4/total) ** 0.25;
-  $('summary').textContent = `${fmt(total)} · avg ${Math.round(work/total)} W · ${Math.round(work/1000)} kJ · IF ≈ ${IF.toFixed(2)} · TSS ≈ ${Math.round(total/3600*IF*IF*100)}`;
+  const pl = plan(cfg.type, cfg[cfg.type], cfg.duration), mm = x => fmt(x*60);
+  const main = cfg.type === 'intervals' ? `${pl.reps} × ${mm(pl.work)} @ ${pl.workPct}% / ${mm(pl.rest)} @ ${pl.restPct}%`
+             : cfg.type === 'ramp' ? `ramp ${pl.start}→${pl.end}% over ${mm(pl.len)}` : `${mm(pl.len)} @ ${pl.pct}%`;
+  $('summary').textContent = `Warm-up ${mm(pl.wu)} · ${main} · cool-down ${mm(pl.cd)}  —  ${fmt(total)} · avg ${Math.round(work/total)} W · ${Math.round(work/1000)} kJ · IF ≈ ${IF.toFixed(2)} · TSS ≈ ${Math.round(total/3600*IF*IF*100)}`;
   drawChart($('preview'), segs, total || 60, [], null, 1);
 }
 
@@ -635,11 +705,15 @@ try { const pa = navigator.bluetooth && navigator.bluetooth.getAvailability && n
 $('btnDemo').onclick = () => { if (!trainer.demo) startDemo(); };
 $('ftp').oninput = () => { const v = Number($('ftp').value); if (v > 0){ cfg.ftp = v; saveCfg(); updatePreview(); } };
 document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { cfg.type = b.dataset.t; saveCfg(); renderSetup(); });
+document.querySelectorAll('#durs button').forEach(b => b.onclick = () => { cfg.duration = Number(b.dataset.d); saveCfg(); renderSetup(); });
+$('beeps').onchange = () => { cfg.beeps = $('beeps').checked; saveCfg(); if (cfg.beeps) unlockAudio(); };
+$('btnTestBeep').onclick = testBeeps;
 $('btnStart').onclick = () => {
+  unlockAudio();
   if (!trainer.cp && !trainer.demo && !confirm('No trainer connected. Start anyway (nothing will be controlled)?')) return;
   startSession();
 };
-$('btnPause').onclick = togglePause;
+$('btnPause').onclick = () => { unlockAudio(); togglePause(); };
 $('btnSkip').onclick = skipSegment;
 $('btnUp').onclick = () => { if (session) session.bias = Math.round((session.bias + .05)*100)/100; };
 $('btnDown').onclick = () => { if (session) session.bias = Math.max(.3, Math.round((session.bias - .05)*100)/100); };
