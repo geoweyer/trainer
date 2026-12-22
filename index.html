@@ -38,6 +38,10 @@
   table{border-collapse:collapse}
   td{padding:3px 14px 3px 0}
   body.riding #noBT{display:none!important}
+  /* visual countdown: works even when sound can't play */
+  body.countdown .m{border-color:#f2c94c;background:#2a2410}
+  body.countdown #vSegLeft{color:#f2c94c}
+  body.countdown #segLabel{color:#f2c94c}
   /* ---- phones ---- */
   #chart{height:240px}
   @media (max-width:600px){
@@ -175,7 +179,7 @@ window.addEventListener('unhandledrejection', e => { const el = document.getElem
 </script>
 <script>
 "use strict";
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 const MAX_WATTS = 600; // safety cap on any ERG target
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
@@ -440,6 +444,7 @@ function skipSegment(){
 async function endSession(){
   if (!session) return;
   session.done = true;
+  document.body.classList.remove('countdown');
   session.wakeLock?.release?.();
   if (trainer.cp) await cpWrite([0x08, 0x01]); // stop
   lastSession = session; session = null;
@@ -488,16 +493,19 @@ function tick(){
 // ---------- countdown beeps ----------
 let actx = null;
 function unlockAudio(){ // must run inside a tap on iOS
-  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {} // play even with the silent switch on (iOS 17+, if the browser allows)
+  // 'ambient' mixes with Apple Music/podcasts instead of being interrupted by them (iOS 17+ browsers that support it).
+  // Trade-off: ambient sound is muted by the iPhone's silent switch.
+  try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch (e) {}
   try {
-    if (!actx){ const C = window.AudioContext || window.webkitAudioContext; if (!C) return; actx = new C(); }
-    if (actx.state === 'suspended') actx.resume();
+    if (!actx){ const C = window.AudioContext || window.webkitAudioContext; if (!C) return; actx = new C();
+      actx.onstatechange = () => log('Sound: '+actx.state); }
+    if (actx.state !== 'running') actx.resume();
     const b = actx.createBuffer(1, 1, 22050), src = actx.createBufferSource(); src.buffer = b; src.connect(actx.destination); src.start(0); // iOS unlock
   } catch (e) { log('Sound unavailable: '+e.message); }
 }
 function beep(level){ // level 0..4; 4 = final, loudest, longer, higher
   if (!actx || !cfg.beeps) return;
-  if (actx.state === 'suspended') actx.resume();
+  if (actx.state !== 'running') actx.resume().catch(() => {}); // iOS leaves it 'interrupted' after other audio starts
   const t = actx.currentTime, fin = level >= 4;
   const vol = [0.12, 0.18, 0.26, 0.36, 1.0][level], dur = fin ? 0.6 : 0.12;
   const o = actx.createOscillator(), g = actx.createGain();
@@ -511,6 +519,10 @@ function beep(level){ // level 0..4; 4 = final, loudest, longer, higher
 // Five beeps: 4,3,2,1 s before a change, and the loud final one at the change.
 function countdown(prev, now){
   if (now - prev > 3) return; // a jump (skip), not real time passing
+  const next = session.bounds.find(b => b > now - 1);
+  const cd = next != null && next - now <= 5 && next - now > -0.6;
+  document.body.classList.toggle('countdown', cd);
+  if (next != null && next - now <= 7 && actx && actx.state !== 'running') actx.resume().catch(() => {}); // wake sound early
   for (const b of session.bounds){
     if (b - now > 5 || prev - b > 1) continue;
     for (let k = 4; k >= 0; k--){ const at = b - k; if (prev < at && now >= at) beep(4 - k); }
