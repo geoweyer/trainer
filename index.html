@@ -99,7 +99,7 @@
   <!-- SETUP -->
   <section id="setup">
     <div class="panel">
-      <div class="row" style="margin-bottom:12px">
+      <div class="row" style="margin-bottom:12px" id="durRow">
         <b>How long do you want to ride?</b>
         <div class="row tabs" id="durs">
           <button data-d="20">20 min</button><button data-d="30">30 min</button><button data-d="45">45 min</button>
@@ -108,11 +108,13 @@
       </div>
       <div class="row">
         <label style="width:120px">FTP (watts)<input id="ftp" type="number" min="50" max="600"></label>
+        <span id="lastTest" class="mute" style="font-size:13px"></span>
         <div class="row tabs" id="tabs">
           <button data-t="intervals">Intervals</button>
           <button data-t="ramp">Long ramp</button>
           <button data-t="steady">Long steady</button>
           <button data-t="free">Free ride</button>
+          <button data-t="test">FTP test</button>
         </div>
       </div>
       <div id="fields" class="fields"></div>
@@ -161,6 +163,7 @@
   <section id="done" class="hidden">
     <div class="panel">
       <h2 style="margin-top:0">Ride summary</h2>
+      <div id="testResult" class="hidden" style="margin-bottom:12px;padding:10px 12px;border:1px solid #3c6;border-radius:10px;background:#10291c"></div>
       <table id="sumTable"></table>
       <div class="row" style="margin-top:14px">
         <button id="btnTCX" class="primary">Download .TCX (Strava / Garmin / intervals.icu)</button>
@@ -179,7 +182,7 @@ window.addEventListener('unhandledrejection', e => { const el = document.getElem
 </script>
 <script>
 "use strict";
-const APP_VERSION = '1.8';
+const APP_VERSION = '1.9';
 const MAX_WATTS = 600; // safety cap on any ERG target
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
@@ -189,7 +192,9 @@ const DEFAULTS = {
   intervals: {wu:10, reps:5, work:4, workPct:105, rest:3, restPct:55, cd:8},
   ramp:      {wu:10, start:55, end:95, len:45, cd:5},
   steady:    {wu:10, pct:70, len:50, cd:5},
-  free:      {}
+  free:      {},
+  test:      {protocol:'ramp', startPct:50, step:20, grade:1},
+  lastTest:  null
 };
 let cfg;
 const clone = o => JSON.parse(JSON.stringify(o));
@@ -204,7 +209,11 @@ const FIELDS = {
   steady:    [['pct','Steady (% FTP)']],
   free:      []
 };
-const NAMES = {intervals:'Intervals', ramp:'Long ramp', steady:'Long steady', free:'Free ride'};
+const TEST_FIELDS = {
+  ramp: [['startPct','Ramp start (% FTP)'],['step','Step (W added each minute)']],
+  t20:  [['grade','Starting gradient for the 20-min effort (%)']]
+};
+const NAMES = {intervals:'Intervals', ramp:'Long ramp', steady:'Long steady', free:'Free ride', test:'FTP test'};
 
 function log(msg){ const el=$('log'); el.textContent += new Date().toLocaleTimeString()+'  '+msg+'\n'; el.scrollTop=el.scrollHeight; }
 
@@ -225,9 +234,10 @@ function plan(type, p, D){
   return {};
 }
 function buildSegments(type, p0){
-  const p = plan(type, p0, cfg.duration);
   const s = [];
   const seg = (min, from, to, label) => { if (min > 0) s.push({dur:min*60, from:from/100, to:(to ?? from)/100, label}); };
+  if (type === 'test') return buildTest(p0, s, seg);
+  const p = plan(type, p0, cfg.duration);
   if (type === 'intervals'){
     seg(p.wu, 45, 70, 'Warm-up');
     for (let r = 0; r < p.reps; r++){
@@ -245,6 +255,47 @@ function buildSegments(type, p0){
     seg(p.cd, 55, 40, 'Cool-down');
   }
   return s;
+}
+// FTP tests.
+// Ramp: 1-minute steps in ERG until you can't hold them; FTP = 75% of best 1-min power.
+// 20-min: you set the effort (simulated gradient, change gears); FTP = 95% of 20-min average.
+const round5 = x => Math.round(x/5)*5;
+function buildTest(p, s, seg){
+  if (p.protocol === 'ramp'){
+    seg(5, 40, 50, 'Warm-up');
+    const step = Math.max(5, p.step || 20), top = Math.min(MAX_WATTS, cfg.ftp*2);
+    let w = round5(cfg.ftp * (p.startPct || 50) / 100);
+    for (let i = 1; w <= top; i++, w += step)
+      s.push({dur:60, from:w/cfg.ftp, to:w/cfg.ftp, label:`Ramp step ${i} · ${w} W`, ramp:true, quiet:i > 1});
+    seg(5, 45, 35, 'Cool-down');
+  } else {
+    seg(10, 45, 70, 'Warm-up');
+    for (let k = 1; k <= 3; k++){ seg(1, 100, null, `Spin-up ${k}/3`); seg(1, 50, null, 'Easy'); }
+    seg(5, 50, null, 'Easy · get ready');
+    s.push({dur:1200, from:1, to:1, label:'20-min test', free:true});
+    seg(10, 50, 40, 'Cool-down');
+  }
+  return s;
+}
+// Samples inside the test part of a ride (ramp steps or the 20-min block).
+function testSamples(sess){
+  let acc = 0, a = null, b = null;
+  for (const sg of sess.segs){ if (sg.ramp || sg.free){ if (a == null) a = acc; b = acc + sg.dur; } acc += sg.dur; }
+  return a == null ? [] : sess.samples.filter(x => x.t >= a && x.t < b);
+}
+function bestAvg(ps, n){ if (ps.length < n) return null; let sum = 0, best = 0;
+  for (let i = 0; i < ps.length; i++){ sum += ps[i]; if (i >= n) sum -= ps[i-n]; if (i >= n-1) best = Math.max(best, sum/n); } return best; }
+function testResult(sess){
+  if (sess.type !== 'test') return null;
+  const ps = testSamples(sess).map(x => x.p);
+  if (sess.protocol === 'ramp'){
+    const best = bestAvg(ps, 60);
+    if (best == null) return {error:'The ramp lasted less than a minute, so there is no result.'};
+    return {ftp:Math.round(best*0.75), method:'Ramp test', basis:`75% of your best 1-minute power (${Math.round(best)} W)`};
+  }
+  if (ps.length < 1140) return {error:`The 20-minute effort wasn't completed (${fmt(ps.length)} recorded), so there is no result.`};
+  const avg = ps.reduce((a,b)=>a+b,0)/ps.length;
+  return {ftp:Math.round(avg*0.95), method:'20-minute test', basis:`95% of your 20-minute average (${Math.round(avg)} W)`};
 }
 function segAt(segs, t){
   let acc = 0;
@@ -392,9 +443,12 @@ function startDemo(){
   log('Demo mode: fake power/cadence/HR');
   let p = 100, hr = 95;
   setInterval(() => {
-    const tgt = session && !session.paused ? (session.type==='free' ? 150 + session.grade*25 : currentTarget()) : 0;
-    p += (tgt - p) * 0.35; pushPower(Math.max(0, Math.round(p + (Math.random()-0.5)*14)));
-    live.cadence = tgt ? 86 + Math.round(Math.random()*6) : 0;
+    const cs = session && segAt(session.segs, session.elapsed);
+    const freeNow = session && (session.type==='free' || (cs && cs.seg.free));
+    const tgt = session && !session.paused ? (freeNow ? 150 + session.grade*25 + (cs && cs.seg.free ? cfg.ftp*0.2 : 0) : currentTarget()) : 0;
+    const tired = tgt > cfg.ftp * 1.35; // demo rider fails the ramp at ~135% FTP
+    p += (Math.min(tgt, cfg.ftp*1.35) - p) * 0.35; pushPower(Math.max(0, Math.round(p + (Math.random()-0.5)*14)));
+    live.cadence = tgt ? (tired ? 40 : 86 + Math.round(Math.random()*6)) : 0;
     live.speed = tgt ? 20 + p/12 : 0;
     hr += ((90 + p*0.35) - hr) * 0.03; if (!live.hrFromStrap) live.hr = Math.round(hr);
   }, 1000 / Math.min(SPEED, 20));
@@ -414,10 +468,12 @@ async function startSession(){
   const type = cfg.type;
   const segs = buildSegments(type, cfg[type]);
   const total = type==='free' ? cfg.duration*60 : totalDur(segs);
-  const bounds = []; let acc = 0; for (const sg of segs){ acc += sg.dur; bounds.push(acc); }
+  const bounds = []; let acc = 0;
+  segs.forEach((sg, i) => { acc += sg.dur; if (!(segs[i+1] && segs[i+1].quiet)) bounds.push(acc); }); // no beeps between ramp steps
   if (type === 'free') bounds.push(total);
   session = {type, segs, total, bounds, elapsed:0, nextSample:0,
-             paused:false, done:false, bias:1, grade:0, samples:[], startDate:new Date(), dist:0};
+             paused:false, done:false, bias:1, grade: type==='test' ? (cfg.test.grade ?? 1) : 0, samples:[], startDate:new Date(), dist:0,
+             protocol: type==='test' ? cfg.test.protocol : null, lowCad:0};
   lastSent = null;
   if (trainer.cp){ await cpWrite([0x00]); await cpWrite([0x07]); } // request control + start
   (navigator.wakeLock ? navigator.wakeLock.request('screen') : Promise.reject()).then(l => session && (session.wakeLock = l)).catch(()=>{});
@@ -425,7 +481,7 @@ async function startSession(){
   $('ergCtl').classList.toggle('hidden', type==='free');
   $('gradeCtl').classList.toggle('hidden', type!=='free');
   $('kTarget').textContent = type==='free' ? 'Grade' : 'Target';
-  log('Started '+NAMES[type]);
+  log('Started '+NAMES[type] + (type==='test' ? (cfg.test.protocol==='ramp' ? ' (ramp)' : ' (20-minute)') : ''));
 }
 async function togglePause(){
   if (!session) return;
@@ -438,7 +494,12 @@ function skipSegment(){
   if (!session || session.type==='free') return;
   const a = segAt(session.segs, session.elapsed); if (!a) return;
   // fill the skipped time with no samples: just jump the workout clock
-  const jump = a.start + a.seg.dur - session.elapsed;
+  let end = a.start + a.seg.dur;
+  if (a.seg.ramp){ // "I'm done": jump past all remaining ramp steps to the cool-down
+    for (let i = a.i + 1; i < session.segs.length && session.segs[i].ramp; i++) end += session.segs[i].dur;
+    log(`Ramp ended at ${a.seg.label}`);
+  }
+  const jump = end - session.elapsed;
   session.elapsed += jump; session.nextSample += jump; session.skipped = (session.skipped||0) + jump;
 }
 async function endSession(){
@@ -457,7 +518,8 @@ let lastSent = null, sending = false;
 async function sendControl(){
   if (!session || session.paused || sending || !trainer.cp) return;
   let cmd, key;
-  if (session.type === 'free'){
+  const cur = segAt(session.segs, session.elapsed);
+  if (session.type === 'free' || (cur && cur.seg.free)){
     const g = Math.round(session.grade * 100); // 0.01 %
     key = 'g'+g; cmd = [0x11, 0, 0, g & 255, (g >> 8) & 255, 40, 51]; // wind 0, grade, Crr .004, Cw .51
   } else {
@@ -485,6 +547,11 @@ function tick(){
       session.nextSample += 1;
     }
     if (session.elapsed >= session.total){ endSession(); return; }
+    const cur = segAt(session.segs, session.elapsed);
+    if (cur && cur.seg.ramp && live.cadence != null){
+      session.lowCad = live.cadence < 50 ? session.lowCad + dt : 0;
+      if (session.lowCad >= 8){ session.lowCad = 0; log('Cadence under 50 rpm for 8 s: ending the ramp'); skipSegment(); }
+    }
     sendControl();
   }
   render();
@@ -575,7 +642,7 @@ function drawChart(canvas, segs, total, samples, elapsed, bias){
     const every = Math.max(1, Math.floor(samples.length / w));
     for (let i = 0; i < samples.length; i += every){
       let sum = 0, n = 0; for (let j = i; j < Math.min(i+every, samples.length); j++){ sum += samples[j].p; n++; }
-      const s = samples[i]; i === 0 ? g.moveTo(X(s.t), Y(sum/n)) : g.lineTo(X(s.t), Y(sum/n));
+      const s = samples[i], gap = i > 0 && s.t - samples[i-every].t > every + 2; (i === 0 || gap) ? g.moveTo(X(s.t), Y(sum/n)) : g.lineTo(X(s.t), Y(sum/n));
     }
     g.stroke();
   }
@@ -595,13 +662,23 @@ function render(){
       $('grade').textContent = session.grade.toFixed(1)+'%';
     } else {
       const a = segAt(session.segs, session.elapsed), t = currentTarget();
-      $('vTarget').innerHTML = t == null ? '–' : Math.round(t)+'<small> W</small>';
+      const freeSeg = !!(a && a.seg.free), rampSeg = !!(a && a.seg.ramp);
+      $('ergCtl').classList.toggle('hidden', freeSeg);
+      $('gradeCtl').classList.toggle('hidden', !freeSeg);
+      $('btnSkip').textContent = rampSeg ? "I'm done" : 'Skip interval';
+      $('grade').textContent = session.grade.toFixed(1)+'%';
+      let blockAvg = null;
+      if (freeSeg){ const ps = testSamples(session).map(x => x.p); if (ps.length) blockAvg = ps.reduce((x,y)=>x+y,0)/ps.length; }
+      $('kTarget').textContent = freeSeg ? '20-min average' : 'Target';
+      $('vTarget').innerHTML = freeSeg ? (blockAvg == null ? '–' : Math.round(blockAvg)+'<small> W</small>') : (t == null ? '–' : Math.round(t)+'<small> W</small>');
       if (a){
         $('vSegLeft').textContent = fmt(a.seg.dur - a.into);
         const pct = pctAt(a.seg, a.into);
-        $('segLabel').textContent = `${a.seg.label} · ${Math.round(pct*100*session.bias)}% FTP` + (session.paused ? ' · PAUSED' : '');
+        $('segLabel').textContent = (freeSeg ? `20-min test · FTP ≈ ${blockAvg == null ? '–' : Math.round(blockAvg*0.95)} W`
+          : rampSeg ? `${a.seg.label} · tap “I'm done” when you can't hold it`
+          : `${a.seg.label} · ${Math.round(pct*100*session.bias)}% FTP`) + (session.paused ? ' · PAUSED' : '');
         const nx = session.segs[a.i+1];
-        $('nextLabel').textContent = nx ? `Next: ${nx.label} ${Math.round(nx.from*100*session.bias)}%` + (nx.to!==nx.from ? `→${Math.round(nx.to*100*session.bias)}%` : '') + ` for ${fmt(nx.dur)}` : 'Last interval';
+        $('nextLabel').textContent = nx && nx.free ? 'Next: 20-min test (your effort)' : nx && nx.ramp && a.seg.ramp ? `Next: +${Math.round((nx.from-a.seg.from)*cfg.ftp)} W` : nx ? `Next: ${nx.label} ${Math.round(nx.from*100*session.bias)}%` + (nx.to!==nx.from ? `→${Math.round(nx.to*100*session.bias)}%` : '') + ` for ${fmt(nx.dur)}` : 'Last interval';
       }
       $('bias').textContent = Math.round(session.bias*100)+'%';
     }
@@ -615,11 +692,24 @@ function renderSetup(){
   document.querySelectorAll('#durs button').forEach(b => b.classList.toggle('sel', Number(b.dataset.d) === cfg.duration));
   $('beeps').checked = !!cfg.beeps;
   $('ftp').value = cfg.ftp;
+  $('lastTest').textContent = cfg.lastTest ? `Last test: ${cfg.lastTest.ftp} W (${cfg.lastTest.method}, ${new Date(cfg.lastTest.date).toLocaleDateString()})` : '';
+  $('durRow').classList.toggle('hidden', cfg.type === 'test');
   const f = $('fields'); f.innerHTML = '';
-  for (const [k, lbl] of FIELDS[cfg.type]){
+  const isTest = cfg.type === 'test';
+  if (isTest){
+    const box = document.createElement('div'); box.className = 'row tabs'; box.style.gridColumn = '1 / -1';
+    for (const [k, lbl] of [['ramp','Ramp test (~20–25 min, recommended)'],['t20','20-minute test (~50 min)']]){
+      const b = document.createElement('button'); b.textContent = lbl; b.classList.toggle('sel', cfg.test.protocol === k);
+      b.onclick = () => { cfg.test.protocol = k; saveCfg(); renderSetup(); }; box.appendChild(b);
+    }
+    f.appendChild(box);
+  }
+  const fieldList = isTest ? TEST_FIELDS[cfg.test.protocol] : FIELDS[cfg.type];
+  const store = cfg[cfg.type];
+  for (const [k, lbl] of fieldList){
     const l = document.createElement('label'); l.textContent = lbl;
-    const inp = document.createElement('input'); inp.type = 'number'; inp.min = 0; inp.value = cfg[cfg.type][k];
-    inp.addEventListener('input', () => { const v = Number(inp.value); if (isFinite(v) && v >= 0){ cfg[cfg.type][k] = v; saveCfg(); updatePreview(); } });
+    const inp = document.createElement('input'); inp.type = 'number'; inp.min = 0; inp.value = store[k];
+    inp.addEventListener('input', () => { const v = Number(inp.value); if (isFinite(v) && v >= 0){ store[k] = v; saveCfg(); updatePreview(); } });
     l.appendChild(inp); f.appendChild(l);
   }
   updatePreview();
@@ -629,6 +719,13 @@ function updatePreview(){
   if (cfg.type === 'free'){
     $('summary').textContent = `${cfg.duration} min, no set workout. The trainer simulates a road gradient you change with the ± buttons; change gears as you would outside.`;
     drawChart($('preview'), [], cfg.duration*60, [], null, 1); return;
+  }
+  if (cfg.type === 'test'){
+    const t = cfg.test;
+    $('summary').textContent = t.protocol === 'ramp'
+      ? `Warm-up 5:00 · then ERG starts at ${round5(cfg.ftp*t.startPct/100)} W and adds ${t.step} W every minute until you can't keep up. Tap “I'm done” (or it ends by itself if your cadence stays under 50 rpm for 8 s) · cool-down 5:00. FTP = 75% of your best 1-minute power. Usually 20–25 min total.`
+      : `Warm-up 10:00 · 3 spin-ups · 5:00 easy · 20:00 all-out where YOU set the effort (simulated ${t.grade}% hill: change gears/cadence; ± buttons change the gradient) · cool-down 10:00. FTP = 95% of your 20-minute average. Pace evenly: start a little conservatively.`;
+    drawChart($('preview'), segs, totalDur(segs), [], null, 1); return;
   }
   const total = totalDur(segs);
   let work = 0, np4 = 0; // rough IF/TSS of the plan
@@ -664,6 +761,22 @@ function showSummary(s){
     ['Avg cadence', st.cad ? Math.round(st.cad)+' rpm' : '–'], ['Avg / max HR', st.hr ? Math.round(st.hr)+' / '+st.maxHr+' bpm' : '–'],
     ['Virtual distance', (st.dist/1000).toFixed(1)+' km']];
   $('sumTable').innerHTML = rows.map(r => `<tr><td class="mute">${r[0]}</td><td><b>${r[1]}</b></td></tr>`).join('');
+  const tr = testResult(s), box = $('testResult');
+  box.classList.toggle('hidden', !tr);
+  if (tr){
+    if (tr.error){ box.style.borderColor = '#6b2c35'; box.style.background = '#2a1418'; box.textContent = tr.error; }
+    else {
+      box.style.borderColor = ''; box.style.background = '';
+      box.innerHTML = `<div class="mute" style="font-size:12px;text-transform:uppercase">Estimated FTP</div>
+        <div style="font-size:40px;font-weight:700">${tr.ftp} W</div>
+        <div class="mute">${tr.method}: ${tr.basis}. Current FTP setting: ${cfg.ftp} W.</div>
+        <button id="btnUseFtp" class="primary" style="margin-top:8px">Use ${tr.ftp} W as my FTP</button>`;
+      $('btnUseFtp').onclick = () => {
+        cfg.ftp = Math.min(600, tr.ftp); cfg.lastTest = {ftp:cfg.ftp, method:tr.method, date:new Date().toISOString()}; saveCfg();
+        $('btnUseFtp').disabled = true; $('btnUseFtp').textContent = `FTP set to ${cfg.ftp} W`; log(`FTP updated to ${cfg.ftp} W from ${tr.method}`);
+      };
+    }
+  }
   const total = isFinite(s.total) ? s.total : Math.max(60, s.elapsed);
   requestAnimationFrame(() => drawChart($('doneChart'), s.segs, total, s.samples, null, s.bias));
 }
