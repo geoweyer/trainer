@@ -182,7 +182,7 @@ window.addEventListener('unhandledrejection', e => { const el = document.getElem
 </script>
 <script>
 "use strict";
-const APP_VERSION = '1.9';
+const APP_VERSION = '2.0';
 const MAX_WATTS = 600; // safety cap on any ERG target
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
@@ -450,7 +450,7 @@ function startDemo(){
     p += (Math.min(tgt, cfg.ftp*1.35) - p) * 0.35; pushPower(Math.max(0, Math.round(p + (Math.random()-0.5)*14)));
     live.cadence = tgt ? (tired ? 40 : 86 + Math.round(Math.random()*6)) : 0;
     live.speed = tgt ? 20 + p/12 : 0;
-    hr += ((90 + p*0.35) - hr) * 0.03; if (!live.hrFromStrap) live.hr = Math.round(hr);
+    hr += ((90 + p*0.35 + (session ? session.elapsed/300 : 0)) - hr) * 0.03; /* + slow drift */ if (!live.hrFromStrap) live.hr = Math.round(hr);
   }, 1000 / Math.min(SPEED, 20));
 }
 
@@ -645,6 +645,20 @@ function drawChart(canvas, segs, total, samples, elapsed, bias){
       const s = samples[i], gap = i > 0 && s.t - samples[i-every].t > every + 2; (i === 0 || gap) ? g.moveTo(X(s.t), Y(sum/n)) : g.lineTo(X(s.t), Y(sum/n));
     }
     g.stroke();
+    let hrMax = 0, hrN = 0; for (const x of samples) if (x.hr){ hrN++; if (x.hr > hrMax) hrMax = x.hr; }
+    if (hrN > 10){
+      const lo = 60, hi = Math.max(190, hrMax + 5), YH = v => 6 + h - (v - lo)/(hi - lo)*h;
+      g.fillStyle = '#ff6b81'; g.font = '11px system-ui'; g.textAlign = 'right';
+      for (const v of [100, 150]) g.fillText(v, W - 8, YH(v) - 3);
+      g.fillText('HR', W - 8, 18); g.textAlign = 'left';
+      g.strokeStyle = '#ff6b81'; g.lineWidth = 1.5; g.beginPath();
+      let prevT = -1e9;
+      for (let i = 0; i < samples.length; i += every){
+        const x = samples[i]; if (!x.hr){ prevT = -1e9; continue; }
+        (x.t - prevT > every + 2) ? g.moveTo(X(x.t), YH(x.hr)) : g.lineTo(X(x.t), YH(x.hr)); prevT = x.t;
+      }
+      g.stroke();
+    }
   }
   if (elapsed != null){ g.strokeStyle = '#4da3ff'; g.lineWidth = 2; g.beginPath(); g.moveTo(X(elapsed),6); g.lineTo(X(elapsed),6+h); g.stroke(); }
 }
@@ -739,6 +753,20 @@ function updatePreview(){
 }
 
 // ---------- summary + TCX ----------
+// Aerobic decoupling (Pa:HR): power-per-heartbeat in the 2nd half vs the 1st half of steady riding.
+function hrDrift(sess){
+  let part = null;
+  if (sess.type === 'steady'){ let acc = 0; for (const sg of sess.segs){ if (sg.label === 'Steady') part = sess.samples.filter(x => x.t >= acc && x.t < acc + sg.dur); acc += sg.dur; } }
+  else if (sess.type === 'free') part = sess.samples.filter(x => x.t >= 600); // skip first 10 min as warm-up
+  else return null;
+  if (!part || part.length < 1200) return {note:'needs at least 20 min of steady riding'};
+  const ok = part.filter(x => x.hr && x.p > 0);
+  if (ok.length < part.length * 0.8) return {note:'needs a heart-rate strap'};
+  const half = Math.floor(ok.length/2), avg = (a, k) => a.reduce((t, x) => t + x[k], 0) / a.length;
+  const A = ok.slice(0, half), B = ok.slice(half);
+  const r1 = avg(A,'p')/avg(A,'hr'), r2 = avg(B,'p')/avg(B,'hr');
+  return {pct:(r1 - r2)/r1*100};
+}
 function stats(s){
   const ps = s.samples.map(x => x.p), n = ps.length || 1;
   const avg = ps.reduce((a,b)=>a+b,0)/n;
@@ -760,6 +788,9 @@ function showSummary(s){
     ['Normalized power', Math.round(st.np)+' W'], ['Work', Math.round(st.kj)+' kJ'], ['IF / TSS', st.IF.toFixed(2)+' / '+Math.round(st.tss)],
     ['Avg cadence', st.cad ? Math.round(st.cad)+' rpm' : '–'], ['Avg / max HR', st.hr ? Math.round(st.hr)+' / '+st.maxHr+' bpm' : '–'],
     ['Virtual distance', (st.dist/1000).toFixed(1)+' km']];
+  const dr = hrDrift(s);
+  if (dr) rows.push(['HR drift', dr.pct == null ? '– ('+dr.note+')'
+    : `${dr.pct.toFixed(1)}% ${dr.pct < 5 ? '(under 5%: good aerobic endurance)' : '(5% or more: endurance still building, or heat/fatigue)'}`]);
   $('sumTable').innerHTML = rows.map(r => `<tr><td class="mute">${r[0]}</td><td><b>${r[1]}</b></td></tr>`).join('');
   const tr = testResult(s), box = $('testResult');
   box.classList.toggle('hidden', !tr);
