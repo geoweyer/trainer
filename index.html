@@ -182,7 +182,7 @@ window.addEventListener('unhandledrejection', e => { const el = document.getElem
 </script>
 <script>
 "use strict";
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 const MAX_WATTS = 600; // safety cap on any ERG target
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
@@ -295,7 +295,10 @@ function testResult(sess){
   }
   if (ps.length < 1140) return {error:`The 20-minute effort wasn't completed (${fmt(ps.length)} recorded), so there is no result.`};
   const avg = ps.reduce((a,b)=>a+b,0)/ps.length;
-  return {ftp:Math.round(avg*0.95), method:'20-minute test', basis:`95% of your 20-minute average (${Math.round(avg)} W)`};
+  // Optional: threshold HR = average HR over the last 10 min of the effort (only if HR was recorded).
+  const last = testSamples(sess).slice(-600), hrs = last.map(x => x.hr).filter(Boolean);
+  const lthr = last.length >= 540 && hrs.length >= last.length * 0.8 ? Math.round(hrs.reduce((a,b)=>a+b,0)/hrs.length) : null;
+  return {ftp:Math.round(avg*0.95), lthr, method:'20-minute test', basis:`95% of your 20-minute average (${Math.round(avg)} W)`};
 }
 function segAt(segs, t){
   let acc = 0;
@@ -706,7 +709,7 @@ function renderSetup(){
   document.querySelectorAll('#durs button').forEach(b => b.classList.toggle('sel', Number(b.dataset.d) === cfg.duration));
   $('beeps').checked = !!cfg.beeps;
   $('ftp').value = cfg.ftp;
-  $('lastTest').textContent = cfg.lastTest ? `Last test: ${cfg.lastTest.ftp} W (${cfg.lastTest.method}, ${new Date(cfg.lastTest.date).toLocaleDateString()})` : '';
+  $('lastTest').textContent = cfg.lastTest ? `Last test: ${cfg.lastTest.ftp} W${cfg.lastTest.lthr ? ', threshold HR ' + cfg.lastTest.lthr + ' bpm' : ''} (${cfg.lastTest.method}, ${new Date(cfg.lastTest.date).toLocaleDateString()})` : '';
   $('durRow').classList.toggle('hidden', cfg.type === 'test');
   const f = $('fields'); f.innerHTML = '';
   const isTest = cfg.type === 'test';
@@ -801,9 +804,11 @@ function showSummary(s){
       box.innerHTML = `<div class="mute" style="font-size:12px;text-transform:uppercase">Estimated FTP</div>
         <div style="font-size:40px;font-weight:700">${tr.ftp} W</div>
         <div class="mute">${tr.method}: ${tr.basis}. Current FTP setting: ${cfg.ftp} W.</div>
+        ${tr.lthr ? `<div style="margin-top:8px"><span class="mute">Threshold heart rate ≈</span> <b>${tr.lthr} bpm</b> <span class="mute">(average of the last 10 min)</span></div>`
+          : s.protocol === 't20' ? '<div class="mute" style="margin-top:6px;font-size:13px">No heart-rate data, so threshold heart rate wasn’t estimated (optional).</div>' : ''}
         <button id="btnUseFtp" class="primary" style="margin-top:8px">Use ${tr.ftp} W as my FTP</button>`;
       $('btnUseFtp').onclick = () => {
-        cfg.ftp = Math.min(600, tr.ftp); cfg.lastTest = {ftp:cfg.ftp, method:tr.method, date:new Date().toISOString()}; saveCfg();
+        cfg.ftp = Math.min(600, tr.ftp); cfg.lastTest = {ftp:cfg.ftp, lthr:tr.lthr || null, method:tr.method, date:new Date().toISOString()}; saveCfg();
         $('btnUseFtp').disabled = true; $('btnUseFtp').textContent = `FTP set to ${cfg.ftp} W`; log(`FTP updated to ${cfg.ftp} W from ${tr.method}`);
       };
     }
