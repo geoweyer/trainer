@@ -166,7 +166,8 @@
       <div id="testResult" class="hidden" style="margin-bottom:12px;padding:10px 12px;border:1px solid #3c6;border-radius:10px;background:#10291c"></div>
       <table id="sumTable"></table>
       <div class="row" style="margin-top:14px">
-        <button id="btnTCX" class="primary">Download .TCX (Strava / Garmin / intervals.icu)</button>
+        <button id="btnShareTCX" class="primary">Share .TCX (Strava, Files, Mail…)</button>
+        <button id="btnTCX">Download .TCX</button>
         <button id="btnAgain">Back to workouts</button>
       </div>
     </div>
@@ -182,7 +183,7 @@ window.addEventListener('unhandledrejection', e => { const el = document.getElem
 </script>
 <script>
 "use strict";
-const APP_VERSION = '2.1';
+const APP_VERSION = '2.2';
 const MAX_WATTS = 600; // safety cap on any ERG target
 // ---------- settings ----------
 const SPEED = Number(new URLSearchParams(location.search).get('speed')) || 1; // time multiplier for testing
@@ -833,13 +834,38 @@ ${pts}
 <Notes>${NAMES[s.type]} (indoor trainer)</Notes>
 </Activity></Activities></TrainingCenterDatabase>`;
 }
+function tcxName(sess){
+  const d = sess.startDate, p2 = n => String(n).padStart(2,'0');
+  return `ride-${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}-${sess.type}.tcx`;
+}
 function downloadTCX(){
   if (!lastSession) return;
+  const name = tcxName(lastSession);
   const blob = new Blob([buildTCX(lastSession)], {type:'application/vnd.garmin.tcx+xml'});
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
-  const d = lastSession.startDate;
-  a.download = `ride-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}-${cfg.type}.tcx`;
-  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  log('Download started: '+name+'  (if nothing happens on iPhone, use Share instead)');
+}
+// Share sheet (iPhone: Strava, Files, Mail, AirDrop…). Browsers differ in which file types they
+// will share, so try the TCX type first, then generic XML/text types; fall back to download.
+async function shareTCX(){
+  if (!lastSession) return;
+  const name = tcxName(lastSession), text = buildTCX(lastSession);
+  if (navigator.share){
+    for (const type of ['application/vnd.garmin.tcx+xml', 'application/xml', 'text/xml', 'text/plain']){
+      let f; try { f = new File([text], name, {type}); } catch (e) { break; }
+      if (navigator.canShare && !navigator.canShare({files:[f]})) continue;
+      try { await navigator.share({files:[f], title:name}); log('Shared '+name); return; }
+      catch (e){
+        if (e && e.name === 'AbortError'){ log('Share cancelled'); return; }
+        log(`Share as ${type} failed: ${describeErr(e)}`);
+        if (e && e.name === 'NotAllowedError') break; // tap was used up; don't retry silently
+      }
+    }
+  }
+  log("This browser can't share files here, so downloading instead.");
+  downloadTCX();
 }
 
 // ---------- wiring ----------
@@ -888,6 +914,7 @@ $('gUp').onclick = () => { if (session) session.grade = Math.min(20, session.gra
 $('gDown').onclick = () => { if (session) session.grade = Math.max(-10, session.grade - 1); };
 $('btnEnd').onclick = () => { if (confirm('End workout?')) endSession(); };
 $('btnTCX').onclick = downloadTCX;
+$('btnShareTCX').onclick = shareTCX;
 $('btnAgain').onclick = () => { show('setup'); renderSetup(); };
 document.addEventListener('keydown', e => { if (e.code === 'Space' && session && e.target.tagName !== 'INPUT'){ e.preventDefault(); togglePause(); } });
 window.addEventListener('resize', () => { if (!session) updatePreview(); });
